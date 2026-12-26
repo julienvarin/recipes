@@ -248,11 +248,26 @@ function ingredientsEdit(r) {
   );
 }
 
+// A note belongs to a step (step: its number, from 1) or to the whole recipe (step: 0).
+// Notes written by hand are marked "own", so reading the recipe again keeps them.
+function notesFor(r, step, html) {
+  return r.notes.map((n, i) => (n.step === step ? html(n, i) : "")).join("");
+}
+
+const noteInput = (n, i) => `<textarea class="note" data-field="note" data-i="${i}" rows="1" placeholder="Note">${esc(n.text)}</textarea>`;
+
+function notesEdit(r) {
+  return (
+    notesFor(r, 0, (n, i) => `<li class="note-edit">${noteInput(n, i)}<button class="del" data-action="del-note" data-i="${i}" aria-label="Remove">${icon("x")}</button></li>`) +
+    `<li><button class="add-row" data-action="add-note">${icon("plus")}Add note</button></li>`
+  );
+}
+
 function stepsView(r) {
   return r.steps
     .map(
       (s, i) =>
-        `<li><div class="step" data-step="${i}" role="button" tabindex="0" aria-pressed="${r.done.includes(i)}"><span class="num"><span>${i + 1}</span>${icon("check")}</span><p>${stepHtml(s)}</p></div></li>`
+        `<li><div class="step" data-step="${i}" role="button" tabindex="0" aria-pressed="${r.done.includes(i)}"><span class="num"><span>${i + 1}</span>${icon("check")}</span><div class="step-body"><p>${stepHtml(s)}</p>${notesFor(r, i + 1, (n) => `<p class="note">${esc(n.text)}</p>`)}</div></div></li>`
     )
     .join("");
 }
@@ -262,13 +277,14 @@ function stepsEdit(r) {
     r.steps
       .map(
         (s, i) =>
-          `<li><div class="step editing"><span class="num"><span>${i + 1}</span></span><textarea data-field="step" data-i="${i}" rows="1" placeholder="Describe this step">${esc(s)}</textarea><button class="del" data-action="del-step" data-i="${i}" aria-label="Remove">${icon("x")}</button></div></li>`
+          `<li><div class="step editing"><span class="num"><span>${i + 1}</span></span><div class="step-body"><textarea data-field="step" data-i="${i}" rows="1" placeholder="Describe this step">${esc(s)}</textarea>${notesFor(r, i + 1, noteInput)}</div><button class="del" data-action="del-step" data-i="${i}" aria-label="Remove">${icon("x")}</button></div></li>`
       )
       .join("") + `<li><button class="add-row card-like" data-action="add-step">${icon("plus")}Add step</button></li>`
   );
 }
 
 function renderDetail(r) {
+  r.notes ||= []; // recipes saved before notes existed
   const editing = editingId === r.id;
   document.title = r.title;
   const choices = imageChoices(r);
@@ -322,6 +338,12 @@ function renderDetail(r) {
         r.steps.length || editing
           ? `<div class="sec-head"><h2>Steps</h2><span id="step-count">${editing ? "" : countHtml(r.done.length, r.steps.length)}</span></div>
              <ol class="steps">${editing ? stepsEdit(r) : stepsView(r)}</ol>`
+          : ""
+      }
+      ${
+        editing || r.notes.some((n) => !n.step)
+          ? `<div class="sec-head"><h2>Notes</h2></div>
+             <ul class="notes">${editing ? notesEdit(r) : notesFor(r, 0, (n) => `<li>${esc(n.text)}</li>`)}</ul>`
           : ""
       }
       ${hasLists && !editing ? `<button class="ghost-btn" data-action="reset">${icon("reset")}Reset checklist</button>` : ""}
@@ -459,6 +481,16 @@ function saveSoon(r) {
 // Remove index i from a list of checked indices, shifting the ones after it.
 const dropIndex = (list, i) => list.filter((x) => x !== i).map((x) => (x > i ? x - 1 : x));
 
+// Remove step i; its notes stay, as notes on the whole recipe.
+function removeStep(r, i) {
+  r.steps.splice(i, 1);
+  r.done = dropIndex(r.done, i);
+  for (const n of r.notes) {
+    if (n.step === i + 1) n.step = 0;
+    else if (n.step > i + 1) n.step--;
+  }
+}
+
 function startEdit(r) {
   editingId = r.id;
   renderDetail(r);
@@ -477,11 +509,9 @@ function finishEdit(r) {
   r.ingredients = r.ingredients.map(normalizeIngredient);
   for (let i = r.steps.length - 1; i >= 0; i--) {
     r.steps[i] = r.steps[i].trim();
-    if (!r.steps[i]) {
-      r.steps.splice(i, 1);
-      r.done = dropIndex(r.done, i);
-    }
+    if (!r.steps[i]) removeStep(r, i);
   }
+  r.notes = r.notes.map((n) => ({ ...n, text: n.text.trim() })).filter((n) => n.text);
   r.title = r.title.trim() || "Untitled recipe";
   r.servings = r.servings.trim();
   r.noRecipe = !r.ingredients.length && !r.steps.length;
@@ -499,6 +529,7 @@ function onEditInput(r, el) {
   if (field === "ing-name") r.ingredients[i].name = el.value;
   if (field === "ing-qty") r.ingredients[i].qty = el.value;
   if (field === "step") r.steps[i] = el.value;
+  if (field === "note") r.notes[i].text = el.value;
   if (el.tagName === "TEXTAREA") autosize(el);
   saveSoon(r);
 }
@@ -513,6 +544,12 @@ function addStep(r) {
   r.steps.push("");
   renderDetail(r);
   $(`[data-field="step"][data-i="${r.steps.length - 1}"]`)?.focus();
+}
+
+function addNote(r) {
+  r.notes.push({ step: 0, text: "", own: true });
+  renderDetail(r);
+  $(`[data-field="note"][data-i="${r.notes.length - 1}"]`)?.focus();
 }
 
 // ---------- Tags ----------
@@ -688,6 +725,7 @@ async function addRecipe(post, parsed, parser, aiCost) {
     cover: post.image || "",
     frames: post.frames || [],
     photos: [],
+    notes: [],
     imagePos: "50% 50%",
     createdAt: Date.now(),
     parser,
@@ -974,7 +1012,8 @@ async function reparseWithAi(r) {
   setStatus("Reading the recipe with AI…", "busy");
   try {
     const { recipe: parsed, cost } = r.pages?.length ? await readPages(r.pages) : await aiParse({ caption: r.caption }, settings.apiKey);
-    Object.assign(r, parsed, { parser: "ai", have: [], done: [] });
+    const own = (r.notes || []).filter((n) => n.own);
+    Object.assign(r, parsed, { notes: [...parsed.notes, ...own], parser: "ai", have: [], done: [] });
     tidyIngredients(r);
     recordCost(r, cost);
     await save(r);
@@ -1266,14 +1305,23 @@ document.addEventListener("click", async (e) => {
       break;
     case "del-step":
       if (current) {
-        current.steps.splice(+el.dataset.i, 1);
-        current.done = dropIndex(current.done, +el.dataset.i);
+        removeStep(current, +el.dataset.i);
         saveSoon(current);
         renderDetail(current);
       }
       break;
     case "add-step":
       if (current) addStep(current);
+      break;
+    case "add-note":
+      if (current) addNote(current);
+      break;
+    case "del-note":
+      if (current) {
+        current.notes.splice(+el.dataset.i, 1);
+        saveSoon(current);
+        renderDetail(current);
+      }
       break;
     case "tags":
       if (current) openTagSheet(current);

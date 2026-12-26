@@ -157,12 +157,19 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .steps { list-style: none; margin: 0; padding: 0; }
 .steps > li + li { border-top: 1px solid var(--line); }
 .step { display: flex; gap: 14px; padding: 14px 0; cursor: pointer; }
+.step-body { flex: 1; min-width: 0; }
 .step p { margin: 0; line-height: 1.5; }
+.step .note { margin-top: 6px; font-size: 15px; line-height: 1.45; color: var(--text-2); }
 .num { width: 22px; flex: none; padding-top: 1px; font-size: 15px; font-weight: 600; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .num svg { display: none; width: 18px; height: 18px; stroke-width: 2.6; color: var(--accent); margin-top: 2px; }
 .step[aria-pressed="true"] p { color: var(--text-3); }
 .step[aria-pressed="true"] .num span { display: none; }
 .step[aria-pressed="true"] .num svg { display: block; }
+
+.notes { list-style: none; margin: 0; padding: 0; }
+.notes li { padding: 12px 0; line-height: 1.5; }
+.notes li + li { border-top: 1px solid var(--line); }
+.notes .add-row { padding: 1px 0; }
 
 .tchip { display: inline-flex; align-items: center; gap: 4px; padding: 0 9px 0 7px; margin: 0 1px; border-radius: 999px; background: var(--fill); font-weight: 600; font-size: 0.94em; line-height: 1.65; vertical-align: baseline; }
 .tchip svg { width: 14px; height: 14px; stroke-width: 2.4; }
@@ -189,8 +196,11 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .add-row { display: flex; align-items: center; gap: 8px; padding: 13px 0; font-size: 16px; font-weight: 600; }
 .add-row svg { width: 18px; height: 18px; stroke-width: 2.4; }
 .step.editing { cursor: default; align-items: flex-start; }
-.step.editing textarea { flex: 1; min-width: 0; padding: 0; border: 0; background: none; outline: none; resize: none; overflow: hidden; font: inherit; line-height: 1.5; }
+.step.editing textarea, .note-edit textarea { display: block; width: 100%; min-width: 0; padding: 0; border: 0; background: none; outline: none; resize: none; overflow: hidden; font: inherit; line-height: 1.5; }
+.step.editing .note { font-size: 15px; line-height: 1.45; }
 .step.editing .del { margin: -6px -8px 0 0; }
+.note-edit { display: flex; align-items: flex-start; gap: 14px; }
+.note-edit .del { margin: -6px -8px 0 0; }
 
 .tag-editor h3 { margin: 24px 0 10px; font-size: 15px; font-weight: 600; }
 .tag-editor h3:first-child { margin-top: 4px; }

@@ -4,6 +4,7 @@ Quick-reference recipe cards from Instagram reels and photographed pages, as a p
 
 - Paste a reel link: the caption becomes a card with the cover picture, a tappable ingredient checklist and tappable steps.
 - Photograph a page (cookbook, magazine, handwritten note): Claude reads it into the same kind of card. Crop the dish out of the page for the picture, or keep none. Needs an API key.
+- Tips and remarks become short notes: under the step they’re about, or in Notes at the end. Add your own while editing.
 - Cards keep the recipe's language (English or French).
 - Tags (main, dessert, oven, resting…) for filtering, plus search across titles and ingredients.
 - Durations in steps (“35 min”) are timer buttons.
