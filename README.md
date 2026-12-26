@@ -1,8 +1,9 @@
 # Recipes
 
-Quick-reference recipe cards from Instagram reels, as a phone web app.
+Quick-reference recipe cards from Instagram reels and photographed pages, as a phone web app.
 
 - Paste a reel link: the caption becomes a card with the cover picture, a tappable ingredient checklist and tappable steps.
+- Photograph a page (cookbook, magazine, handwritten note): Claude reads it into the same kind of card. Crop the dish out of the page for the picture, or keep none. Needs an API key.
 - Cards keep the recipe's language (English or French).
 - Tags (main, dessert, oven, resting…) for filtering, plus search across titles and ingredients.
 - Durations in steps (“35 min”) are timer buttons.
@@ -36,7 +37,7 @@ You can add the text by hand.
    then `main` and `/ (root)`. Every push to `main` republishes `https://julienvarin.github.io/recipes/`.
 3. **Phone.** Open the app. On iPhone, open it in Safari and tap Share → *Add to Home Screen*;
    on Android, use Chrome → *Install app*. Then open **Settings** in the app and paste the Worker URL.
-4. **Optional AI.** Create an API key at [console.anthropic.com](https://console.anthropic.com).
+4. **Optional AI** (needed for photos). Create an API key at [console.anthropic.com](https://console.anthropic.com).
    It's pay-as-you-go, separate from a Claude Pro subscription, so set a spend limit. Paste the key in Settings.
    The key stays on your phone and is never in this repo. Haiku costs well under a cent per recipe.
 

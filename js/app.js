@@ -29,6 +29,8 @@ const ICON = {
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>',
+  camera: '<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>',
+  crop: '<path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/>',
   redo: '<path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   users: '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><path d="M16 4.5a3 3 0 0 1 0 6M21 20c0-2.6-1.6-4.6-4-5.3"/>',
@@ -590,10 +592,13 @@ function openAdd(prefill = "", autoStart = false) {
     </div>
     <div id="text-wrap" hidden><label class="field"><span>Caption text</span><textarea class="input" id="add-text" placeholder="Paste the recipe text here"></textarea></label></div>
     <button class="primary" data-action="do-import">Import</button>
+    <button class="secondary" data-action="take-photo" style="margin-top:8px">${icon("camera")}Photo of a recipe</button>
+    ${PAGE_INPUT}
     <button class="link-btn" data-action="show-text">No link? Paste the text instead</button>
     <div class="status" id="add-status"></div>`,
     () => {
       const input = $("#add-url");
+      $("#page-input").addEventListener("change", (e) => addPages(e.target, { pages: [] }));
       input.addEventListener("keydown", (e) => e.key === "Enter" && doImport());
       if (autoStart) doImport();
       else if (!prefill) setTimeout(() => input.focus(), 300);
@@ -651,7 +656,7 @@ async function doImport() {
     if (post.caption && settings.apiKey) {
       setStatus("Reading the recipe with AI…", "busy");
       try {
-        ({ recipe: parsed, cost: aiCost } = await aiParse(post.caption, settings.apiKey));
+        ({ recipe: parsed, cost: aiCost } = await aiParse({ caption: post.caption }, settings.apiKey));
         parser = "ai";
       } catch (err) {
         console.warn(err);
@@ -659,35 +664,8 @@ async function doImport() {
       }
     }
     parsed ??= parseCaption(post.caption);
-    const tidy = tidyIngredients({ ingredients: parsed.ingredients, course: parsed.course, tags: parsed.tags });
-    Object.assign(parsed, { ingredients: tidy.ingredients, tags: tidy.tags });
     if (!post.caption) parsed.title = post.author ? `Reel by @${post.author}` : "Untitled recipe";
-
-    const recipe = {
-      id: uid(),
-      shortcode: post.shortcode || "",
-      sourceUrl: post.url || "",
-      author: post.author || "",
-      caption: post.caption || "",
-      image: post.image || "",
-      cover: post.image || "",
-      frames: post.frames || [],
-      photos: [],
-      imagePos: "50% 50%",
-      createdAt: Date.now(),
-      parser,
-      ...parsed,
-      have: [],
-      done: [],
-      v: 3,
-    };
-    if (aiCost) {
-      recordCost(recipe, aiCost);
-      toast(`Read with AI for ${money(aiCost.reading + aiCost.writing)}`);
-    }
-    await save(recipe);
-    closeSheet();
-    location.hash = `#/r/${recipe.id}`;
+    await addRecipe(post, parsed, parser, aiCost);
   } catch (err) {
     setStatus(err.message || String(err), "error");
   } finally {
@@ -696,9 +674,207 @@ async function doImport() {
   }
 }
 
-// Pictures are shrunk to 900px wide and kept as data URLs.
-function toDataUrl(source, width, height) {
-  const scale = Math.min(1, 900 / width);
+/** Save a freshly read recipe and open it. */
+async function addRecipe(post, parsed, parser, aiCost) {
+  const tidy = tidyIngredients({ ingredients: parsed.ingredients, course: parsed.course, tags: parsed.tags });
+  const recipe = {
+    id: uid(),
+    shortcode: post.shortcode || "",
+    sourceUrl: post.url || "",
+    author: post.author || "",
+    caption: post.caption || "",
+    pages: post.pages || [],
+    image: post.image || "",
+    cover: post.image || "",
+    frames: post.frames || [],
+    photos: [],
+    imagePos: "50% 50%",
+    createdAt: Date.now(),
+    parser,
+    ...parsed,
+    ingredients: tidy.ingredients,
+    tags: tidy.tags,
+    have: [],
+    done: [],
+    v: 3,
+  };
+  if (aiCost) {
+    recordCost(recipe, aiCost);
+    toast(`Read with AI for ${money(aiCost.reading + aiCost.writing)}`);
+  }
+  await save(recipe);
+  closeSheet();
+  location.hash = `#/r/${recipe.id}`;
+}
+
+// ---------- Recipe from a photo ----------
+// Photograph the page, frame the dish on it (or keep no picture), then Claude reads the page.
+// The pages stay with the recipe, so it can be read or cropped again.
+
+const PAGE_INPUT = `<input type="file" accept="image/*" multiple id="page-input" hidden>`;
+const PAGE_SIZE = 2000; // long edge in pixels: small print stays readable
+const MIN_CROP = 0.08;
+
+// The photo being cropped: { pages, page: index in view, rect: fractions of that page, recipe: set when cropping again }
+let shot = null;
+
+const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
+
+async function addPages(input, from) {
+  const files = [...input.files];
+  input.value = "";
+  if (!files.length || importing) return;
+  setStatus("Opening the photo…", "busy");
+  const added = [];
+  try {
+    for (const file of files) {
+      const bitmap = await createImageBitmap(file);
+      const { width, height } = bitmap;
+      added.push(toDataUrl(bitmap, width, height, PAGE_SIZE * Math.min(1, width / height)));
+      bitmap.close();
+    }
+  } catch {
+    return setStatus("Couldn’t open that photo.", "error");
+  }
+  if (!$("#page-input")) return; // the sheet was closed meanwhile
+  openCrop({ pages: [...from.pages, ...added], page: from.pages.length });
+}
+
+function openCrop({ pages, page = 0, recipe = null }) {
+  shot = { pages, page, recipe };
+  openSheet(
+    `<h2>Crop a picture</h2>
+    <div class="crop"><div class="crop-stage" id="crop-stage"><img alt="" draggable="false"><div class="crop-box">${["nw", "ne", "sw", "se"].map((c) => `<i data-corner="${c}"></i>`).join("")}</div></div></div>
+    ${pages.length > 1 ? `<div class="pages">${pages.map((src, i) => `<button data-action="crop-page" data-i="${i}" aria-label="Page ${i + 1}"><img src="${src}" alt=""></button>`).join("")}</div>` : ""}
+    ${
+      recipe
+        ? `<button class="primary" data-action="crop-use">Use picture</button>`
+        : `<div class="row-2">
+             <button class="secondary" data-action="crop-none">No picture</button>
+             <button class="primary" data-action="crop-use">Use picture</button>
+           </div>
+           <button class="link-btn" data-action="pick-page">Add another page</button>
+           ${PAGE_INPUT}`
+    }
+    <div class="status" id="add-status"></div>`,
+    () => {
+      $("#page-input")?.addEventListener("change", (e) => addPages(e.target, shot));
+      $("#crop-stage").addEventListener("pointerdown", dragCrop);
+      showPage(page);
+    }
+  );
+}
+
+function showPage(i) {
+  shot.page = i;
+  shot.rect = { x: 0.1, y: 0.08, w: 0.8, h: 0.42 };
+  $("#crop-stage img").src = shot.pages[i];
+  document.querySelectorAll(".pages button").forEach((b, n) => b.setAttribute("aria-pressed", String(n === i)));
+  paintCrop();
+}
+
+function paintCrop() {
+  const { x, y, w, h } = shot.rect;
+  Object.assign($(".crop-box").style, { left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` });
+}
+
+// Drag a corner to resize, the frame to move it, or anywhere else to draw a new one.
+function dragCrop(e) {
+  if (!e.isPrimary || importing) return;
+  e.preventDefault();
+  const stage = e.currentTarget;
+  const bounds = stage.getBoundingClientRect();
+  const at = (ev) => [(ev.clientX - bounds.left) / bounds.width, (ev.clientY - bounds.top) / bounds.height];
+  const [x0, y0] = at(e);
+  const from = shot.rect;
+  const corner = e.target.dataset.corner;
+  const moving = !corner && e.target.closest(".crop-box");
+  // While resizing, the opposite corner stays put.
+  const fixX = corner ? from.x + (corner.includes("w") ? from.w : 0) : x0;
+  const fixY = corner ? from.y + (corner.includes("n") ? from.h : 0) : y0;
+  const startX = corner ? from.x + (corner.includes("e") ? from.w : 0) : x0;
+  const startY = corner ? from.y + (corner.includes("s") ? from.h : 0) : y0;
+  const span = (fixed, to) => {
+    const end = clamp(to, 0, 1);
+    const size = Math.max(MIN_CROP, Math.abs(end - fixed));
+    return [clamp(end < fixed ? fixed - size : fixed, 0, 1 - size), size];
+  };
+
+  const move = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
+    const [px, py] = at(ev);
+    const dx = px - x0;
+    const dy = py - y0;
+    if (moving) {
+      shot.rect = { ...from, x: clamp(from.x + dx, 0, 1 - from.w), y: clamp(from.y + dy, 0, 1 - from.h) };
+    } else {
+      if (!corner && Math.hypot(dx, dy) < 0.03) return; // a tap, not a drag
+      const [x, w] = span(fixX, startX + dx);
+      const [y, h] = span(fixY, startY + dy);
+      shot.rect = { x, y, w, h };
+    }
+    paintCrop();
+  };
+  const end = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
+    stage.removeEventListener("pointermove", move);
+    stage.removeEventListener("pointerup", end);
+    stage.removeEventListener("pointercancel", end);
+  };
+  stage.setPointerCapture(e.pointerId);
+  stage.addEventListener("pointermove", move);
+  stage.addEventListener("pointerup", end);
+  stage.addEventListener("pointercancel", end);
+}
+
+async function croppedPicture() {
+  const { x, y, w, h } = shot.rect;
+  const page = await createImageBitmap(await (await fetch(shot.pages[shot.page])).blob());
+  const size = [Math.round(page.width * w), Math.round(page.height * h)];
+  const part = await createImageBitmap(page, Math.round(page.width * x), Math.round(page.height * y), ...size);
+  return toDataUrl(part, ...size);
+}
+
+async function finishCrop(withPicture) {
+  if (importing) return;
+  const { pages, recipe } = shot;
+  const buttons = document.querySelectorAll(".sheet button");
+  importing = true;
+  buttons.forEach((b) => (b.disabled = true));
+  try {
+    const image = withPicture ? await croppedPicture() : "";
+    if (recipe) {
+      recipe.cover ??= recipe.image || "";
+      recipe.photos = [...(recipe.photos || []), image];
+      recipe.image = image;
+      recipe.imagePos = "50% 50%";
+      await save(recipe);
+      closeSheet();
+      return renderDetail(recipe);
+    }
+    setStatus("Reading the recipe with AI…", "busy");
+    const { recipe: parsed, cost } = await readPages(pages);
+    await addRecipe({ pages, image }, parsed, "ai", cost);
+  } catch (err) {
+    setStatus(err.message || String(err), "error");
+  } finally {
+    importing = false;
+    buttons.forEach((b) => (b.disabled = false));
+  }
+}
+
+async function readPages(pages) {
+  const { recipe, cost } = await aiParse({ pages }, settings.apiKey);
+  if (!recipe.ingredients.length && !recipe.steps.length) {
+    recordCost({ id: "", title: "" }, cost);
+    throw new Error("No recipe found in that photo.");
+  }
+  return { recipe: { ...recipe, noRecipe: false }, cost };
+}
+
+// Pictures are shrunk (to 900px wide unless told otherwise) and kept as data URLs.
+function toDataUrl(source, width, height, maxWidth = 900) {
+  const scale = Math.min(1, maxWidth / width);
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(width * scale);
   canvas.height = Math.round(height * scale);
@@ -782,7 +958,7 @@ function spendingHtml() {
   const total = sum(list);
   const rows = [
     ["Reads", String(list.length)],
-    ["Reading the captions", money(sum(list, "reading"))],
+    ["Reading captions and photos", money(sum(list, "reading"))],
     ["Writing the recipes", money(sum(list, "writing"))],
     ["This month", money(sum(list.filter((e) => e.t >= month.getTime())))],
     ["Total", money(total)],
@@ -793,11 +969,11 @@ function spendingHtml() {
 
 async function reparseWithAi(r) {
   if (!settings.apiKey) return toast("Add an API key in Settings first");
-  if (!r.caption) return toast("No caption to read");
+  if (!r.caption && !r.pages?.length) return toast("Nothing to read");
   openSheet(`<h2>Re-read with AI</h2><div class="status" id="add-status"></div>`);
   setStatus("Reading the recipe with AI…", "busy");
   try {
-    const { recipe: parsed, cost } = await aiParse(r.caption, settings.apiKey);
+    const { recipe: parsed, cost } = r.pages?.length ? await readPages(r.pages) : await aiParse({ caption: r.caption }, settings.apiKey);
     Object.assign(r, parsed, { parser: "ai", have: [], done: [] });
     tidyIngredients(r);
     recordCost(r, cost);
@@ -813,7 +989,8 @@ async function reparseWithAi(r) {
 function openMore(r) {
   openSheet(`<div class="menu">
       ${r.ingredients.length || r.steps.length ? `<button data-action="reset">${icon("reset")}Reset checklist</button>` : ""}
-      ${r.caption ? `<button data-action="reparse">${icon("redo")}Re-read with AI</button>` : ""}
+      ${r.pages?.length ? `<button data-action="crop-again">${icon("crop")}Crop a picture</button>` : ""}
+      ${r.caption || r.pages?.length ? `<button data-action="reparse">${icon("redo")}Re-read with AI</button>` : ""}
       ${r.sourceUrl ? `<a href="${esc(r.sourceUrl)}" target="_blank" rel="noopener">${icon("external")}Open reel on Instagram</a>` : ""}
       <button class="danger" data-action="delete">${icon("trash")}Delete recipe</button>
     </div>
@@ -824,7 +1001,7 @@ function openSettings() {
   openSheet(
     `<h2>Settings</h2>
     <label class="field"><span>Worker URL</span><input class="input" id="s-worker" type="url" placeholder="https://recipes-relay.you.workers.dev" value="${esc(settings.workerUrl)}"></label>
-    <label class="field"><span>Anthropic API key</span><input class="input" id="s-key" type="password" placeholder="sk-ant-…" value="${esc(settings.apiKey)}" autocomplete="off"><small>Optional. Cleans up recipes with Claude Haiku.</small></label>
+    <label class="field"><span>Anthropic API key</span><input class="input" id="s-key" type="password" placeholder="sk-ant-…" value="${esc(settings.apiKey)}" autocomplete="off"><small>Optional. Reads photos and cleans up recipes with Claude Haiku.</small></label>
     <label class="field"><span>Credit bought</span><input class="input" id="s-credit" inputmode="decimal" placeholder="5.00" value="${settings.credit || ""}"><small>Credit left counts AI reads made in this app.</small></label>
     <button class="primary" data-action="save-settings">Save</button>
     <div class="divider"></div>
@@ -1037,6 +1214,25 @@ document.addEventListener("click", async (e) => {
       break;
     case "do-import":
       doImport();
+      break;
+    case "take-photo":
+      if (settings.apiKey) $("#page-input").click();
+      else setStatus("Add an Anthropic API key in Settings to read photos.", "error");
+      break;
+    case "pick-page":
+      $("#page-input").click();
+      break;
+    case "crop-page":
+      showPage(+el.dataset.i);
+      break;
+    case "crop-use":
+      finishCrop(true);
+      break;
+    case "crop-none":
+      finishCrop(false);
+      break;
+    case "crop-again":
+      if (current) openCrop({ pages: current.pages, recipe: current });
       break;
     case "reset":
       closeSheet();
