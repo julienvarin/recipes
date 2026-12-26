@@ -6,8 +6,9 @@ Quick-reference recipe cards from Instagram reels and photographed pages, as a p
 - Photograph a page (cookbook, magazine, handwritten note): Claude reads it into the same kind of card. Crop the dish out of the page for the picture, or keep none. Needs an API key.
 - Tips and remarks become short notes: under the step they’re about, or in Notes at the end. Add your own while editing.
 - Cards keep the recipe's language (English or French).
-- Tags (main, dessert, oven, resting…) for filtering, plus search across titles and ingredients.
+- Course, difficulty and tags (one pot, few items, make ahead…) for filtering, plus search across titles and ingredients.
 - Durations in steps (“35 min”) are timer buttons.
+- Delete a recipe from its ⋯ menu, or by holding its card on the home page. Undo right after if it was a mistake.
 - Reset a card's checklist for the next time you cook it.
 - Works offline once loaded, and keeps the screen awake while a recipe is open.
 - Everything is stored on your device. Use **Settings → Export** for backups.

@@ -40,8 +40,7 @@ test("french caption: title, servings, ingredients, steps", () => {
   assert.equal(r.ingredients.at(-1).text, "Sel, poivre");
   assert.equal(r.steps[0], "Préchauffez le four à 200°C.");
   assert.ok(r.steps.some((s) => s.includes("25 min")));
-  assert.ok(r.tags.includes("oven"));
-  assert.ok(r.tags.includes("resting"));
+  assert.deepEqual(r.tags, []); // oven and resting are no longer tags
   assert.equal(r.noRecipe, false);
 });
 
@@ -79,4 +78,9 @@ test("durations become timers", () => {
 test("language detection", () => {
   assert.equal(detectLang("Ajoutez le sucre et mélangez avec la farine"), "fr");
   assert.equal(detectLang("Add the sugar and mix with the flour"), "en");
+});
+
+test("one-pot recipes are tagged", () => {
+  assert.ok(parseCaption("One-pot pasta\n\n200 g pasta\n2 tomatoes\n\n1. Boil everything together").tags.includes("one-pot"));
+  assert.ok(!parseCaption("Pasta\n\n200 g pasta\n2 tomatoes\n\n1. Boil in a pot").tags.includes("one-pot"));
 });

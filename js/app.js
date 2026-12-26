@@ -1,6 +1,6 @@
 import { db } from "./db.js";
 import { parseCaption, findDurations } from "./parse.js";
-import { aiParse, COURSES, TAGS } from "./ai.js";
+import { aiParse, aiTags, COURSES, DIFFICULTIES, TAGS } from "./ai.js";
 import { normalizeIngredient, sortIngredients, blockOf, isStaple } from "./ingredients.js";
 
 // ---------- Small helpers ----------
@@ -40,8 +40,10 @@ const ICON = {
 const icon = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[name]}</svg>`;
 
 const COURSE_LABEL = { main: "Main", starter: "Starter", dessert: "Dessert", side: "Side", breakfast: "Breakfast", snack: "Snack", drink: "Drink", sauce: "Sauce" };
-const TAG_LABEL = { oven: "Oven", stovetop: "Stove", "no-cook": "No cook", resting: "Resting", freezer: "Freezer", vegetarian: "Vegetarian", vegan: "Vegan" };
-const RETIRED_TAGS = ["air-fryer", "quick"];
+const DIFFICULTY_LABEL = { easy: "Easy", medium: "Medium", hard: "Hard" };
+const TAG_LABEL = { "one-pot": "One pot", few: "Few items", "make-ahead": "Make ahead", "no-cook": "No cook", freezer: "Freezer", light: "Light", guests: "Guests", vegetarian: "Veggie", vegan: "Vegan" };
+const RETIRED_TAGS = ["air-fryer", "quick", "oven", "stovetop", "resting"];
+const FEW_INGREDIENTS = 6;
 
 /** 45 -> "45 min", 90 -> "1 h 30" */
 function formatMinutes(m) {
@@ -70,12 +72,25 @@ const settings = {
 };
 
 let toastTimer;
-function toast(msg) {
+function toast(msg, undo) {
   const el = $("#toast");
   el.textContent = msg;
+  if (undo) {
+    const button = document.createElement("button");
+    button.textContent = "Undo";
+    button.onclick = () => {
+      hide();
+      undo();
+    };
+    el.append(button);
+  }
+  const hide = () => {
+    el.classList.remove("show");
+    el.querySelector("button")?.remove();
+  };
   el.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+  toastTimer = setTimeout(hide, undo ? 6000 : 2600);
 }
 
 // ---------- State ----------
@@ -118,8 +133,8 @@ window.addEventListener("hashchange", () => {
 // ---------- Home ----------
 
 function cardHtml(r) {
-  const img = r.image ? `<img src="${r.image}" alt="" loading="lazy" style="object-position:${r.imagePos || "50% 50%"}">` : "";
-  return `<a class="card" href="#/r/${r.id}">
+  const img = r.image ? `<img src="${r.image}" alt="" loading="lazy" draggable="false" style="object-position:${r.imagePos || "50% 50%"}">` : "";
+  return `<a class="card" href="#/r/${r.id}" data-id="${r.id}" draggable="false">
     <div class="card-img">${img}</div>
     <div class="card-body"><h3>${esc(r.title)}</h3></div>
   </a>`;
@@ -128,7 +143,7 @@ function cardHtml(r) {
 function matches(r) {
   if (filter.chip === "todo" && !r.noRecipe) return false;
   if (filter.chip === "under30" && !(r.totalMinutes > 0 && r.totalMinutes <= 30)) return false;
-  if (filter.chip && !["todo", "under30"].includes(filter.chip) && r.course !== filter.chip && !r.tags.includes(filter.chip)) return false;
+  if (filter.chip && !["todo", "under30"].includes(filter.chip) && r.course !== filter.chip && r.difficulty !== filter.chip && !r.tags.includes(filter.chip)) return false;
   if (!filter.q) return true;
   const hay = norm([r.title, r.author, ...r.ingredients.map((i) => i.name)].join(" "));
   return norm(filter.q).split(/\s+/).every((w) => hay.includes(w));
@@ -137,7 +152,8 @@ function matches(r) {
 function chipsHtml() {
   const courses = COURSES.filter((c) => recipes.some((r) => r.course === c));
   const tags = allTags({ tags: [] }).filter((t) => recipes.some((r) => r.tags.includes(t)));
-  const items = [["", "All"], ...courses.map((c) => [c, COURSE_LABEL[c]]), ...tags.map((t) => [t, tagLabel(t)])];
+  const levels = DIFFICULTIES.filter((d) => recipes.some((r) => r.difficulty === d));
+  const items = [["", "All"], ...courses.map((c) => [c, COURSE_LABEL[c]]), ...levels.map((d) => [d, DIFFICULTY_LABEL[d]]), ...tags.map((t) => [t, tagLabel(t)])];
   if (recipes.some((r) => r.totalMinutes > 0 && r.totalMinutes <= 30)) items.splice(1, 0, ["under30", "Under 30 min"]);
   if (recipes.some((r) => r.noRecipe)) items.push(["todo", "Needs text"]);
   if (items.length < 3) return "";
@@ -202,6 +218,7 @@ function metaChipsHtml(r) {
     r.totalMinutes > 0 && editingId !== r.id && `<span class="chip static">${icon("clock")}${formatMinutes(r.totalMinutes)}</span>`,
     r.servings && editingId !== r.id && `<span class="chip static">${icon("users")}${esc(r.servings)}</span>`,
     r.course && `<button class="chip static" data-action="tags">${COURSE_LABEL[r.course]}</button>`,
+    r.difficulty && `<button class="chip static" data-action="tags">${DIFFICULTY_LABEL[r.difficulty]}</button>`,
     ...r.tags.map((t) => `<button class="chip static" data-action="tags">${esc(tagLabel(t))}</button>`),
     `<button class="chip static add" data-action="tags" aria-label="Add a tag">${icon("plus")}</button>`,
   ].filter(Boolean);
@@ -212,6 +229,8 @@ function tagEditorHtml(r) {
   const chip = (attr, value, label, on) => `<button type="button" class="chip" ${attr}="${esc(value)}" aria-pressed="${on}">${esc(label)}</button>`;
   return `<h3>Course</h3>
     <div class="chip-pick">${COURSES.map((c) => chip("data-course", c, COURSE_LABEL[c], r.course === c)).join("")}</div>
+    <h3>Difficulty</h3>
+    <div class="chip-pick">${DIFFICULTIES.map((d) => chip("data-difficulty", d, DIFFICULTY_LABEL[d], r.difficulty === d)).join("")}</div>
     <h3>Tags</h3>
     <div class="chip-pick">
       ${allTags(r).map((t) => chip("data-tag", t, tagLabel(t), r.tags.includes(t))).join("")}
@@ -598,9 +617,56 @@ function tidyIngredients(r) {
   const moved = new Map(sorted.map((k, n) => [kept[k.index].index, n]));
   r.have = (r.have || []).map((i) => moved.get(i)).filter((i) => i != null);
   r.ingredients = sorted.map((k) => k.ing);
-  r.tags = (r.tags || []).filter((t) => !RETIRED_TAGS.includes(t));
-  r.v = 3;
+  return tidyTags(r);
+}
+
+/** Drop retired tags and add "few" when the list is short. */
+function tidyTags(r) {
+  const few = r.ingredients.length > 0 && r.ingredients.length <= FEW_INGREDIENTS;
+  const tags = (r.tags || []).filter((t) => !RETIRED_TAGS.includes(t));
+  r.tags = [...new Set(few ? [...tags, "few"] : tags)];
+  r.v = 4;
   return r;
+}
+
+/** Bring a recipe saved by an older version up to date. Returns null when there is nothing to do. */
+function migrate(r) {
+  const v = r.v || 1;
+  return v < 3 ? tidyIngredients(r) : v < 4 ? tidyTags(r) : null;
+}
+
+/** Ask the AI for the difficulty and tags of the recipes saved without a difficulty. Tags already set stay. */
+const untagged = () => recipes.filter((r) => !r.difficulty && r.steps.length);
+async function tagOlder(button) {
+  const list = untagged();
+  const queue = [...list];
+  let done = 0;
+  let failed = null;
+  let total = 0;
+  button.disabled = true;
+  const progress = () => (button.textContent = `Tagging ${done} of ${list.length}…`);
+  progress();
+  const work = async () => {
+    for (let r; !failed && (r = queue.shift()); ) {
+      try {
+        const { difficulty, tags, cost } = await aiTags(r, settings.apiKey);
+        recordCost(r, cost);
+        total += cost.reading + cost.writing;
+        if (byId(r.id) !== r) continue; // deleted meanwhile
+        r.difficulty = difficulty;
+        r.tags = [...new Set([...r.tags, ...tags])];
+        await save(r);
+        done++;
+        progress();
+      } catch (err) {
+        failed = err;
+      }
+    }
+  };
+  await Promise.all([work(), work(), work(), work()]);
+  if (!location.hash.startsWith("#/r/")) renderHome();
+  if (button.isConnected) openSettings();
+  toast(failed ? `Stopped after ${done}: ${failed.message}` : `${done} recipe${done === 1 ? "" : "s"} tagged for ${money(total)}`);
 }
 
 // ---------- Sheets ----------
@@ -725,6 +791,7 @@ async function addRecipe(post, parsed, parser, aiCost) {
     cover: post.image || "",
     frames: post.frames || [],
     photos: [],
+    difficulty: "",
     notes: [],
     imagePos: "50% 50%",
     createdAt: Date.now(),
@@ -734,7 +801,7 @@ async function addRecipe(post, parsed, parser, aiCost) {
     tags: tidy.tags,
     have: [],
     done: [],
-    v: 3,
+    v: 4,
   };
   if (aiCost) {
     recordCost(recipe, aiCost);
@@ -1031,9 +1098,36 @@ function openMore(r) {
       ${r.pages?.length ? `<button data-action="crop-again">${icon("crop")}Crop a picture</button>` : ""}
       ${r.caption || r.pages?.length ? `<button data-action="reparse">${icon("redo")}Re-read with AI</button>` : ""}
       ${r.sourceUrl ? `<a href="${esc(r.sourceUrl)}" target="_blank" rel="noopener">${icon("external")}Open reel on Instagram</a>` : ""}
-      <button class="danger" data-action="delete">${icon("trash")}Delete recipe</button>
+      <button class="danger" data-action="delete" data-id="${r.id}">${icon("trash")}Delete recipe</button>
     </div>
     ${r.aiCost ? `<p class="menu-note">AI cost for this recipe: ${money(r.aiCost)}</p>` : ""}`);
+}
+
+// Holding a card on the home page (or right-clicking it).
+function openCardMenu(r) {
+  openSheet(`<h2>${esc(r.title)}</h2><div class="menu"><button class="danger" data-action="delete" data-id="${r.id}">${icon("trash")}Delete recipe</button></div>`);
+}
+
+async function deleteRecipe(r) {
+  clearTimeout(saveTimer); // a pending save would bring it back
+  if (editingId === r.id) editingId = null;
+  recipes = recipes.filter((x) => x !== r);
+  if (filter.chip && !recipes.some(matches)) filter.chip = "";
+  closeSheet();
+  if (location.hash.startsWith("#/r/")) location.replace("#/");
+  else refreshHome();
+  await db.remove(r.id);
+  toast("Recipe deleted", async () => {
+    recipes = [...recipes, r].sort((a, b) => b.createdAt - a.createdAt);
+    if (!location.hash.startsWith("#/r/")) refreshHome();
+    await db.put(r);
+  });
+}
+
+function refreshHome() {
+  const y = window.scrollY;
+  renderHome();
+  window.scrollTo(0, y);
 }
 
 function openSettings() {
@@ -1046,6 +1140,7 @@ function openSettings() {
     <div class="divider"></div>
     <h3>AI spending</h3>
     ${spendingHtml()}
+    ${settings.apiKey && untagged().length ? `<button class="secondary" data-action="tag-older" style="margin-top:12px">Tag ${untagged().length} older recipe${untagged().length === 1 ? "" : "s"}</button>` : ""}
     <div class="divider"></div>
     <h3>Backup</h3>
     <div class="row-2">
@@ -1075,7 +1170,7 @@ async function importBackup(e) {
     let added = 0;
     for (const r of list) {
       if (!r?.id || !Array.isArray(r.ingredients) || byId(r.id)) continue;
-      if ((r.v || 1) < 3) tidyIngredients(r);
+      migrate(r);
       await db.put(r);
       recipes.push(r);
       added++;
@@ -1183,6 +1278,52 @@ function timerAction(action, id) {
   tickTimers();
 }
 
+// ---------- Holding a card ----------
+
+let holdTimer;
+let held = false; // the finger that opened the menu is still down: ignore the click it ends with
+function hold(card) {
+  clearTimeout(holdTimer);
+  const r = byId(card.dataset.id);
+  if (!r || held) return;
+  held = true;
+  navigator.vibrate?.(8);
+  openCardMenu(r);
+}
+document.addEventListener("pointerdown", (e) => {
+  held = false;
+  clearTimeout(holdTimer);
+  const card = e.target.closest(".card");
+  if (!card || !e.isPrimary || e.button) return;
+  const { clientX, clientY } = e;
+  holdTimer = setTimeout(() => hold(card), 500);
+  const move = (ev) => Math.hypot(ev.clientX - clientX, ev.clientY - clientY) > 10 && stop();
+  const stop = () => {
+    clearTimeout(holdTimer);
+    document.removeEventListener("pointermove", move);
+    for (const type of ["pointerup", "pointercancel"]) document.removeEventListener(type, stop);
+  };
+  document.addEventListener("pointermove", move);
+  for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, stop);
+});
+document.addEventListener("contextmenu", (e) => {
+  const card = e.target.closest(".card");
+  if (!card) return;
+  e.preventDefault();
+  hold(card);
+  if (e.button === 2) held = false; // a mouse: the next click is a real one
+});
+document.addEventListener(
+  "click",
+  (e) => {
+    if (!held) return;
+    held = false;
+    e.preventDefault();
+    e.stopPropagation();
+  },
+  true
+);
+
 // ---------- Events ----------
 
 document.addEventListener("click", async (e) => {
@@ -1199,6 +1340,11 @@ document.addEventListener("click", async (e) => {
   const course = e.target.closest("[data-course]");
   if (course && current) {
     current.course = current.course === course.dataset.course ? "" : course.dataset.course;
+    return refreshTags(current);
+  }
+  const level = e.target.closest("[data-difficulty]");
+  if (level && current) {
+    current.difficulty = current.difficulty === level.dataset.difficulty ? "" : level.dataset.difficulty;
     return refreshTags(current);
   }
   const tag = e.target.closest("[data-tag]");
@@ -1333,11 +1479,10 @@ document.addEventListener("click", async (e) => {
       if (current) reparseWithAi(current);
       break;
     case "delete":
-      if (current && confirm(`Delete “${current.title}”?`)) {
-        await db.remove(current.id);
-        recipes = recipes.filter((r) => r !== current);
-        location.replace("#/");
-      }
+      if (byId(el.dataset.id)) deleteRecipe(byId(el.dataset.id));
+      break;
+    case "tag-older":
+      tagOlder(el);
       break;
     case "save-settings":
       settings.workerUrl = $("#s-worker").value;
@@ -1385,7 +1530,7 @@ document.addEventListener("keydown", (e) => {
 
 async function start() {
   recipes = (await db.all()).sort((a, b) => b.createdAt - a.createdAt);
-  for (const r of recipes) if ((r.v || 1) < 3) db.put(tidyIngredients(r));
+  for (const r of recipes) if (migrate(r)) db.put(r);
   route();
   tickTimers();
 

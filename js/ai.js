@@ -6,12 +6,23 @@ const MODEL = "claude-haiku-5-5";
 const PRICE = { input: 0.1 / 1e6, output: 0.5 / 1e6 };
 
 export const COURSES = ["main", "starter", "dessert", "side", "breakfast", "snack", "drink", "sauce"];
-export const TAGS = ["oven", "stovetop", "no-cook", "resting", "freezer", "vegetarian", "vegan"];
+export const DIFFICULTIES = ["easy", "medium", "hard"];
+export const TAGS = ["one-pot", "few", "make-ahead", "no-cook", "freezer", "light", "guests", "vegetarian", "vegan"];
+// "few" (few ingredients) is counted by the app, not judged by the AI.
+const AI_TAGS = TAGS.filter((t) => t !== "few");
+
+const TAG_PROPERTIES = {
+  difficulty: { type: "string", enum: [...DIFFICULTIES, ""] },
+  tags: { type: "array", items: { type: "string", enum: AI_TAGS } },
+};
+const TAG_SCHEMA = { type: "object", additionalProperties: false, required: ["difficulty", "tags"], properties: TAG_PROPERTIES };
+const TAG_RULES = `- difficulty: for an ordinary home cook. "easy" = a few simple actions, hard to get wrong; "medium" = several things to manage, or some technique or timing; "hard" = demanding technique or many stages where precision matters. Judge the work, not the waiting time. "" only if there is no recipe.
+- tags: only those that clearly apply, usually 0-3. "one-pot" = the whole dish cooks in a single pot, pan or tray; "make-ahead" = the dish can be fully prepared the day before; "no-cook" = nothing is heated; "freezer" = the finished dish freezes well; "light" = fresh and low in fat and sugar; "guests" = a dish to impress or to share at a table of guests; "vegetarian" = no meat or fish; "vegan" = no animal products at all (then also give "vegetarian").`;
 
 const SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["has_recipe", "title", "language", "servings", "total_minutes", "course", "tags", "ingredients", "steps", "notes"],
+  required: ["has_recipe", "title", "language", "servings", "total_minutes", "course", "difficulty", "tags", "ingredients", "steps", "notes"],
   properties: {
     has_recipe: { type: "boolean", description: "false if the caption or photo contains no usable recipe" },
     title: { type: "string" },
@@ -19,7 +30,7 @@ const SCHEMA = {
     servings: { type: "string", description: 'e.g. "4 personnes", "2 servings", or ""' },
     total_minutes: { type: "integer", description: "estimated time from start to plate, including cooking and resting; 0 if there is no recipe" },
     course: { type: "string", enum: [...COURSES, ""] },
-    tags: { type: "array", items: { type: "string", enum: TAGS } },
+    ...TAG_PROPERTIES,
     ingredients: {
       type: "array",
       items: {
@@ -62,7 +73,7 @@ Rules:
 - notes: useful remarks the recipe gives beside its steps: tips, substitutions, what to watch for, making ahead, storage. Summarise them the same way as steps: short, one idea each, at most ~20 words, keeping quantities, temperatures and durations exactly. Set step to the one step in your list the note helps with, or 0 when it is about the recipe as a whole. Anything the cook must do belongs in steps, not here. Never repeat a step, never add advice of your own, and leave the list empty when the recipe has no such remarks.
 - total_minutes: your best estimate of the whole time, preparation plus cooking plus any resting. Use the durations in the recipe when given; otherwise estimate from the steps.
 - course: the kind of dish, or "" if unclear.
-- tags: only those clearly supported by the recipe ("oven" = baked or roasted in the oven; "stovetop" = cooked in a pan or pot; "resting" = any resting, chilling, marinating or rising time).
+${TAG_RULES}
 - If there is no real recipe (for example it is only in the video, or the photo shows something else), set has_recipe to false and leave the lists empty.`;
 
 let clientPromise;
@@ -90,15 +101,14 @@ export function cleanNotes(notes, stepCount) {
     .filter((n) => n.text);
 }
 
-/** source: { caption } or { pages: [JPEG data URLs] } */
-export async function aiParse(source, apiKey) {
+async function ask(apiKey, system, schema, content) {
   const client = await getClient(apiKey);
   const response = await client.messages.create({
     model: MODEL,
     max_tokens: 8000,
-    system: SYSTEM,
-    output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA } },
-    messages: [{ role: "user", content: recipeContent(source) }],
+    system,
+    output_config: { effort: "low", format: { type: "json_schema", schema } },
+    messages: [{ role: "user", content }],
   });
   if (response.stop_reason === "refusal") throw new Error("The AI declined this recipe");
   if (response.stop_reason === "max_tokens") throw new Error("The AI answer was cut off");
@@ -107,12 +117,19 @@ export async function aiParse(source, apiKey) {
   const { input_tokens = 0, output_tokens = 0 } = response.usage || {};
   // Output tokens include the model's thinking, which is billed the same way.
   const cost = { reading: input_tokens * PRICE.input, writing: output_tokens * PRICE.output, inputTokens: input_tokens, outputTokens: output_tokens };
+  return { data, cost };
+}
+
+/** source: { caption } or { pages: [JPEG data URLs] } */
+export async function aiParse(source, apiKey) {
+  const { data, cost } = await ask(apiKey, SYSTEM, SCHEMA, recipeContent(source));
   const recipe = {
     title: data.title,
     lang: data.language,
     servings: data.servings,
     totalMinutes: data.total_minutes > 0 ? data.total_minutes : 0,
     course: data.course,
+    difficulty: data.difficulty,
     tags: data.tags,
     ingredients: data.ingredients,
     steps: data.steps,
@@ -120,4 +137,16 @@ export async function aiParse(source, apiKey) {
     noRecipe: !data.has_recipe || data.ingredients.length < 2,
   };
   return { recipe, cost };
+}
+
+/** Difficulty and tags for a recipe that is already a card. */
+export async function aiTags(recipe, apiKey) {
+  const card = [
+    recipe.title,
+    recipe.totalMinutes ? `${recipe.totalMinutes} min` : "",
+    recipe.ingredients.map((i) => `${i.qty} ${i.name}`.trim()).join("\n"),
+    recipe.steps.join("\n"),
+  ];
+  const { data, cost } = await ask(apiKey, `You sort recipe cards for a home cook.\n\n${TAG_RULES}`, TAG_SCHEMA, card.filter(Boolean).join("\n\n"));
+  return { ...data, cost };
 }
